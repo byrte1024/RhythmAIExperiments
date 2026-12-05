@@ -12,7 +12,7 @@ import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import torch
 import torch.nn as nn
@@ -159,6 +159,7 @@ class CheckpointHook(TrainerHook):
         optimizer: torch.optim.Optimizer | None,
         scheduler: torch.optim.lr_scheduler.LRScheduler | None,
         trainer_config: TrainerConfig,
+        extra_rng_state: "Callable[[], dict[str, Any]] | None" = None,
     ):
         self._spec = spec
         self._model = model
@@ -166,6 +167,7 @@ class CheckpointHook(TrainerHook):
         self._optimizer = optimizer
         self._scheduler = scheduler
         self._trainer_config = trainer_config
+        self._extra_rng_state = extra_rng_state
 
     def _snapshot(self, state: TrainingState) -> Checkpoint:
         return Checkpoint.from_runtime(
@@ -175,6 +177,9 @@ class CheckpointHook(TrainerHook):
             scheduler=self._scheduler,
             trainer_config=self._trainer_config,
             training_state=state,
+            extra_rng_state=(
+                self._extra_rng_state() if self._extra_rng_state else None
+            ),
         )
 
     def on_train_start(self, state: TrainingState, spec: RunSpec) -> None:

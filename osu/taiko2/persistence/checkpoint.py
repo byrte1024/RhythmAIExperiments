@@ -213,7 +213,11 @@ class Checkpoint:
         scheduler: torch.optim.lr_scheduler.LRScheduler | None,
         trainer_config: TrainerConfig,
         training_state: TrainingState,
+        extra_rng_state: dict[str, Any] | None = None,
     ) -> "Checkpoint":
+        """`extra_rng_state` holds RNGs outside the global ones (e.g.
+        augmentation streams under key "augmentations"); it is stored in
+        `rng_state` next to them and ignored by `restore_to`."""
         # Unwrap torch.compile's OptimizedModule so the checkpoint
         # stores the real model class and clean state dict keys.
         raw_model = model
@@ -233,7 +237,7 @@ class Checkpoint:
             model_state=raw_model.state_dict(),
             optimizer_state=optimizer.state_dict() if optimizer is not None else None,
             scheduler_state=scheduler.state_dict() if scheduler is not None else None,
-            rng_state=_capture_rng_state(),
+            rng_state={**_capture_rng_state(), **(extra_rng_state or {})},
         )
 
     # ── persistence ───────────────────────────────────────────────────

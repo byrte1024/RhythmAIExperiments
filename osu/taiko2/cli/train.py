@@ -386,6 +386,9 @@ def main(argv: list[str] | None = None) -> int:
     from ..domain.typing import TypingModelConfig
     from ..models.typing_model import TypingTransformer
     is_typing_mode = isinstance(model_cfg, TypingModelConfig)
+    # Weight init follows the trainer seed (unseeded before #027).
+    from ..training.reproducibility import seed_everything
+    seed_everything(trainer_cfg.seed)
     if is_typing_mode:
         model = TypingTransformer(model_cfg)
     elif is_ratio_mode:

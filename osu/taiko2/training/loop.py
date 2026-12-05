@@ -36,6 +36,7 @@ from ..persistence.checkpoint import (
     load_latest_if_any,
     truncate_stats_after_step,
 )
+from .reproducibility import name_seed, seed_everything
 from .hooks import (
     CheckpointHook,
     ConsoleLoggerHook,
@@ -75,6 +76,37 @@ def _fetch_batch(
     if pool is not None:
         return list(pool.map(lambda i: fetch(int(i)), indices))
     return [fetch(int(i)) for i in indices]
+
+
+_AUG_RNG_KEY = "augmentations"
+
+
+def _augmentation_rng_provider(
+    sampler: DataSampler,
+) -> Callable[[], dict[str, Any]] | None:
+    """Checkpoint callback returning the train augmentation RNG states,
+    or None when the sampler has no augmentation pipeline."""
+    pipeline = getattr(sampler, "pipeline", None)
+    if pipeline is None or pipeline.is_empty:
+        return None
+    return lambda: {_AUG_RNG_KEY: list(pipeline.get_rng_states())}
+
+
+def _restore_augmentation_rng(
+    sampler: DataSampler, rng_state: dict[str, Any],
+) -> None:
+    """Continue the augmentation streams where the checkpoint left them.
+    Checkpoints written before #027 lack them: the streams then restart
+    from their seeds, which is reported."""
+    pipeline = getattr(sampler, "pipeline", None)
+    if pipeline is None or pipeline.is_empty:
+        return
+    states = rng_state.get(_AUG_RNG_KEY)
+    if states is None:
+        print("[train] checkpoint has no augmentation RNG state; "
+              "augmentation streams restart from their seeds")
+        return
+    pipeline.set_rng_states(states)
 
 
 def _draw_indices(
@@ -540,6 +572,7 @@ def train(
         state = resumed_ckpt.restore_to(
             model=model, optimizer=optimizer, scheduler=scheduler,
         )
+        _restore_augmentation_rng(train_sampler, resumed_ckpt.rng_state)
         # Truncate metrics.jsonl + delete later eval_{N}/ dirs so stats
         # start clean at the resumed step. Then refresh latest.pt so
         # subsequent restarts see a coherent snapshot.
@@ -555,7 +588,9 @@ def train(
                 f"{_resume_skip_slices} slice(s) of epoch {state.epoch}"
             )
     else:
-        pass  # Fresh start — no auto-resume from latest.pt.
+        # Fresh start: dropout masks (and anything else drawing from the
+        # global RNGs) follow the trainer seed. No auto-resume from latest.pt.
+        seed_everything(trainer_config.seed)
 
     # Hooks: defaults + user-provided.
     # Order matters — MetricLogger must fire BEFORE ConsoleLogger so
@@ -577,6 +612,7 @@ def train(
             optimizer=optimizer,
             scheduler=scheduler,
             trainer_config=trainer_config,
+            extra_rng_state=_augmentation_rng_provider(train_sampler),
         ),
     ]
     if progress:
@@ -886,7 +922,7 @@ def train(
                         import random as _random
                         for mode in benchmarks:
                             py_rng = _random.Random(
-                                benchmark_seed ^ (hash(mode.name) & 0xFFFFFFFF),
+                                name_seed(benchmark_seed, mode.name),
                             )
                             def _mut(
                                 s, _py_rng=py_rng, _t=mode.transform,

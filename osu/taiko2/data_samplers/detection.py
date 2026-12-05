@@ -412,6 +412,10 @@ class TaikoDetectionSampler(
     def augment_batch(self, n: int) -> list[TaikoDetectionSample]:
         return self._batch(n, augmented=True)
 
+    @property
+    def pipeline(self) -> AugmentationPipeline:
+        return self._pipeline
+
     # Satisfy the DataSampler ABC. Default `get_*` routes to raw so any
     # code using the generic interface gets deterministic behavior;
     # training loops should call `augment_*` explicitly.

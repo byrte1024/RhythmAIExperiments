@@ -127,9 +127,11 @@ _COMPARISON_CSV_FIELDS: tuple[str, ...] = tuple(
 
 # ─────────────────────────── helpers ─────────────────────────────────
 
-def _pick_chart_indices(
+def pick_chart_indices(
     total: int, fraction: float, seed: int,
 ) -> list[int]:
+    """Charts scored by every corpus-style pass (per-eval hook, full-val
+    CLI, threshold sweep): the same seed picks the same charts."""
     if fraction <= 0 or fraction > 1:
         raise ValueError(f"fraction must be in (0, 1]; got {fraction}")
     n = max(1, int(round(total * fraction)))
@@ -420,7 +422,7 @@ def run_infer_corpus(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     total_charts = val_sampler.count_charts()
-    selected = _pick_chart_indices(
+    selected = pick_chart_indices(
         total_charts, config.fraction, config.seed,
     )
     if config.max_charts is not None:

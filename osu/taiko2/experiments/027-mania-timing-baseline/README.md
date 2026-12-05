@@ -232,11 +232,8 @@ across modes.
 - Config snapshots: [`config/`](./config/)
 - Dataset: `mania_v1`, split `train` / `val` (0.9 / 0.1 by
   beatmapset, seed 42): 9,848 / 1,088 charts.
-- Script: [`run_027.sh`](./run_027.sh), resumable per step:
-  ```bash
-  bash osu/taiko2/experiments/027-mania-timing-baseline/run_027.sh      # all steps
-  bash osu/taiko2/experiments/027-mania-timing-baseline/run_027.sh 2    # from step 2
-  ```
+- Steps, run one at a time (exact commands in the Procedure section of
+  [`ARCHITECTURE.md`](./ARCHITECTURE.md)):
   0. #017f full-val reference: `infer_corpus` on
      `exp_017f.../eval_289436/checkpoint.pt` over all taiko2_v1 val charts
      (tau 0.3), then the breakdown.

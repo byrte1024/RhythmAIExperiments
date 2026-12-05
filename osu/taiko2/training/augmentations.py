@@ -47,8 +47,23 @@ from ..domain.beatmap import RelativeOnset
 
 # ─────────────────────────── base ────────────────────────────────────
 
+class _OwnsRng:
+    """Save / restore the private `random.Random` (`RngStateful`), so a
+    resumed run continues the augmentation stream instead of replaying
+    it from the seed (#027)."""
+    _rng: random.Random
+
+    def get_rng_state(self) -> tuple:
+        return self._rng.getstate()
+
+    def set_rng_state(self, state: tuple) -> None:
+        # torch.load may hand back lists where getstate() made tuples.
+        version, internal, gauss = state
+        self._rng.setstate((version, tuple(internal), gauss))
+
+
 @dataclass
-class _RngAug(PostSampleAugmentation[TaikoDetectionSample]):
+class _RngAug(_OwnsRng, PostSampleAugmentation[TaikoDetectionSample]):
     """Shared plumbing for augs that need a per-instance `random.Random`
     and a probability gate. Subclasses override `_apply(sample, rng)`.
 
@@ -446,7 +461,7 @@ class ConditioningJitter(_RngAug):
 # ─────────────────────────── cursor shift (pre-sample) ───────────────
 
 @dataclass
-class CursorShift(PreSampleAugmentation[TaikoDetectionPreContext]):
+class CursorShift(_OwnsRng, PreSampleAugmentation[TaikoDetectionPreContext]):
     """Shift the cursor forward by a random amount between the current
     event and the next, so the model sees non-zero offsets during
     training.

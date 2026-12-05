@@ -39,14 +39,7 @@ from ..inference.spec import (
     resolve_class,
 )
 from ..inference.autoregressive.predictor import AutoregressivePredictor
-
-
-def _pick_charts(
-    total: int, fraction: float, seed: int,
-) -> list[int]:
-    n = max(1, int(round(total * fraction)))
-    rng = np.random.default_rng(seed)
-    return sorted(rng.choice(total, size=min(n, total), replace=False).tolist())
+from ..inference.corpus import pick_chart_indices
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -126,7 +119,8 @@ def main(argv: list[str] | None = None) -> int:
     sampler = TaikoDetectionSampler(data_cfg)
     sampler.load_data(progress=False)
     total = sampler.count_charts()
-    selected = _pick_charts(total, args.fraction, args.seed)
+    # Same picker as the corpus passes (#027): same seed -> same charts.
+    selected = pick_chart_indices(total, args.fraction, args.seed)
     print(f"Val charts: {total}, selected: {len(selected)}")
 
     # Preload charts + features.

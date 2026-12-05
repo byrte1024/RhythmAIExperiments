@@ -16,4 +16,4 @@ every chord size is 1. Its per-chart F1 reproduces the logged
 `comparisons.csv` F1 exactly on all 96 charts. Files: `summary.json`
 (groups, chance F1s, chance-normalized F1, FP attribution), `charts.csv`,
 `events.csv.gz`, `fps.csv.gz`, `graphs/`. The full-val #017f reference is
-produced by step 0 of `run_027.sh` and lands under the #027 run dir.
+produced by step 0 of the #027 procedure and lands under the #027 run dir.

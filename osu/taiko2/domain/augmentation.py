@@ -21,10 +21,22 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Generic, TypeVar
+from typing import Any, Generic, Protocol, TypeVar, runtime_checkable
 
 Ctx = TypeVar("Ctx")
 Smp = TypeVar("Smp")
+
+
+@runtime_checkable
+class RngStateful(Protocol):
+    """An augmentation that owns a private RNG whose state can be saved
+    and restored (so a resumed run replays the same augmentation stream).
+    The state object is opaque to callers (Any: whatever the RNG's
+    getstate returns)."""
+
+    def get_rng_state(self) -> Any: ...
+
+    def set_rng_state(self, state: Any) -> None: ...
 
 
 class PreSampleAugmentation(ABC, Generic[Ctx]):
@@ -79,3 +91,24 @@ class AugmentationPipeline(Generic[Ctx, Smp]):
     @property
     def is_empty(self) -> bool:
         return not self.pre and not self.post
+
+    def get_rng_states(self) -> tuple[Any, ...]:
+        """RNG state per augmentation (pre then post); None for augs
+        without a private RNG."""
+        return tuple(
+            a.get_rng_state() if isinstance(a, RngStateful) else None
+            for a in (*self.pre, *self.post)
+        )
+
+    def set_rng_states(self, states: tuple[Any, ...] | list[Any]) -> None:
+        augs = (*self.pre, *self.post)
+        if len(states) != len(augs):
+            raise ValueError(
+                f"got {len(states)} RNG states for {len(augs)} augmentations"
+            )
+        for a, s in zip(augs, states):
+            if s is None:
+                continue
+            if not isinstance(a, RngStateful):
+                raise TypeError(f"{type(a).__name__} has no RNG state to restore")
+            a.set_rng_state(s)
