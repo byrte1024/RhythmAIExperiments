@@ -42,10 +42,20 @@ from .hooks import (
     MetricCurvesHook,
     MetricLoggerHook,
     PerEvalJsonHook,
+    TrainSchedule,
 )
 
 
 # ─────────────────────────── helpers ──────────────────────────────────
+
+def eval_interval_steps(trainer_config: TrainerConfig, steps_per_epoch: int) -> int:
+    """Steps between evals: `eval_every_steps` if set, else derived from
+    `evals_per_epoch` (fractional values allowed)."""
+    if trainer_config.eval_every_steps is not None:
+        return max(1, int(trainer_config.eval_every_steps))
+    evals_per_epoch = max(1e-9, float(trainer_config.evals_per_epoch))
+    return max(1, int(steps_per_epoch / evals_per_epoch))
+
 
 def _pick_fetch(
     sampler: DataSampler, *, augmented: bool,
@@ -551,7 +561,15 @@ def train(
     # Order matters — MetricLogger must fire BEFORE ConsoleLogger so
     # everything the console surfaces is already persisted.
     default_hooks: list[TrainerHook] = [
-        MetricLoggerHook(spec),
+        MetricLoggerHook(
+            spec,
+            schedule=TrainSchedule(
+                n_train_samples=n_train,
+                steps_per_epoch=steps_per_epoch,
+                total_steps=total_steps,
+                eval_every_steps=eval_interval_steps(trainer_config, steps_per_epoch),
+            ),
+        ),
         CheckpointHook(
             spec=spec,
             model=model,
@@ -579,15 +597,16 @@ def train(
         list(pre_hooks) + default_hooks + list(extra_hooks)
     )
 
-    evals_per_epoch = max(1e-9, float(trainer_config.evals_per_epoch))
-    eval_every = max(1, int(steps_per_epoch / evals_per_epoch))
+    eval_every = eval_interval_steps(trainer_config, steps_per_epoch)
 
     for h in hooks:
         h.on_train_start(state, spec)
 
+    stop_after = trainer_config.stop_after_step
+    _stop_requested = stop_after is not None and state.step >= stop_after
     exc: BaseException | None = None
     try:
-        while state.epoch < trainer_config.epochs:
+        while state.epoch < trainer_config.epochs and not _stop_requested:
             for h in hooks:
                 h.on_epoch_start(state)
 
@@ -898,6 +917,12 @@ def train(
                         h.on_eval_end(state, val_out)
                     model.train()
 
+                if stop_after is not None and state.step >= stop_after:
+                    _stop_requested = True
+                    break
+
+            if _stop_requested:
+                break
             for h in hooks:
                 h.on_epoch_end(state)
             state.epoch += 1

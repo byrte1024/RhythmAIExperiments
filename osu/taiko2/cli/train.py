@@ -191,6 +191,14 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Run the corpus hook every N evals (default 1 = every eval).",
     )
     p.add_argument(
+        "--timing-breakdown", action="store_true",
+        help=(
+            "After each corpus pass, write the #027 per-category hit / miss "
+            "breakdown under infer_corpus/eval_{step}/gt_cond/breakdown/ and "
+            "log its headline metrics as corpus/gt_cond_breakdown/*."
+        ),
+    )
+    p.add_argument(
         "--train-noaug-fraction", type=float, default=0.0,
         help=(
             "Fraction of train split to evaluate WITHOUT augmentations "
@@ -600,13 +608,22 @@ def main(argv: list[str] | None = None) -> int:
             f"eval(s), fraction={corpus_cfg.fraction}, "
             f"modes={corpus_cfg.conditioning_modes}"
         )
+        if args.timing_breakdown:
+            from ..training.hooks import TimingBreakdownHook
+            pre_hooks.append(TimingBreakdownHook(spec=spec, ds_root=ds_root))
+            print("[timing-breakdown] hook enabled after each corpus pass")
+    elif args.timing_breakdown:
+        print("ERROR: --timing-breakdown needs --infer-corpus-spec and "
+              "--infer-corpus-config", file=sys.stderr)
+        return 2
 
     # Ratio-mode warmup: translate freeze_evals to freeze_steps.
     if isinstance(loss, RatioLoss):
         import math as _math
         _n_train = train_sampler.count_samples()
         _steps_per_epoch = _math.ceil(_n_train / trainer_cfg.batch_size)
-        _eval_every = max(1, int(_steps_per_epoch / max(1e-9, trainer_cfg.evals_per_epoch)))
+        from ..training.loop import eval_interval_steps
+        _eval_every = eval_interval_steps(trainer_cfg, _steps_per_epoch)
         loss.set_freeze_limit(_eval_every)
         print(
             f"[ratio] freeze_evals={loss.config.ratio_freeze_evals} "

@@ -147,3 +147,16 @@ def test_cli_rejects_mismatched_b_pred(tmp_path: Path):
             "--no-augmentation",
             "--no-weighted-sampling",
         ])
+
+
+def test_cli_timing_breakdown_requires_corpus_hook(tmp_path: Path):
+    _build_tiny_dataset(tmp_path)
+    cfg_dir = tmp_path / "cfgs"
+    _write_tiny_configs(cfg_dir)
+    rc = cli_main([
+        "--run-name", "tb", "--runs-dir", str(tmp_path / "runs"),
+        "--config-dir", str(cfg_dir), "--dataset", "ds",
+        "--datasets-dir", str(tmp_path), "--device", "cpu",
+        "--no-augmentation", "--no-weighted-sampling", "--timing-breakdown",
+    ])
+    assert rc == 2

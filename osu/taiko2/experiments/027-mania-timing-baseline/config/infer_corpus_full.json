@@ -1,0 +1,12 @@
+{
+    "_comment": "#027 full-validation corpus pass (verdict data): every val chart, GT conditioning, bundles saved for the breakdown.",
+    "__class__": "osu.taiko2.inference.corpus:InferCorpusConfig",
+    "fraction": 1.0,
+    "seed": 42,
+    "max_charts": null,
+    "conditioning_modes": [
+        "gt"
+    ],
+    "save_bundles": true,
+    "save_per_chart_jsons": false
+}

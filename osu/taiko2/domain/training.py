@@ -90,6 +90,15 @@ class TrainerConfig:
     # Fractional values (e.g. 0.25) mean "one eval every 1/value epochs" —
     # 0.25 → one eval per 4 epochs. Clamped at >0 by the training loop.
     evals_per_epoch: float = 4
+    # Fixed eval cadence in optimizer steps; overrides `evals_per_epoch`
+    # when set. Lets runs on datasets of different sizes eval at the same
+    # step numbers (#027 matches #017f's every-20,674-steps cadence).
+    eval_every_steps: int | None = None
+    # End training once this many optimizer steps are done (after that
+    # step's eval, if it lands on one). The LR schedule still spans
+    # `epochs`, so a run can be cut at the same step as a longer
+    # reference run (#027 stops at #017f's last eval, step 289,436).
+    stop_after_step: int | None = None
     amp: bool = False
     num_workers: int = 0
     seed: int = 42

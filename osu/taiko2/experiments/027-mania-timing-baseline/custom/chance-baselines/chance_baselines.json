@@ -1,0 +1,30 @@
+{
+  "taiko2_v1": {
+    "n_val_charts": 958,
+    "n_per_eval_charts": 96,
+    "full_val": {
+      "shift_f1_mean": 0.238454315649592,
+      "poisson_f1_mean": 0.2104239633929934,
+      "density_mean_median": 4.364
+    },
+    "per_eval_subset": {
+      "shift_f1_mean": 0.22388495346529733,
+      "poisson_f1_mean": 0.20010679536265474,
+      "density_mean_median": 4.0585
+    }
+  },
+  "mania_v1": {
+    "n_val_charts": 1088,
+    "n_per_eval_charts": 109,
+    "full_val": {
+      "shift_f1_mean": 0.3386394997694145,
+      "poisson_f1_mean": 0.28975967437004924,
+      "density_mean_median": 5.9350000000000005
+    },
+    "per_eval_subset": {
+      "shift_f1_mean": 0.37117080411169884,
+      "poisson_f1_mean": 0.2676596733159388,
+      "density_mean_median": 5.508
+    }
+  }
+}

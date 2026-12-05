@@ -29,6 +29,17 @@ from ..domain.training import (
 from ..persistence.checkpoint import Checkpoint
 
 
+@dataclass(frozen=True, slots=True)
+class TrainSchedule:
+    """Run geometry logged once at train start so per-step and per-eval
+    rows can be placed on an epoch axis (`epoch_frac`). Runs matched by
+    step (#027 vs #017f) differ in epochs; both axes must be recoverable."""
+    n_train_samples: int
+    steps_per_epoch: int
+    total_steps: int
+    eval_every_steps: int
+
+
 class MetricLoggerHook(TrainerHook):
     """Append-only JSONL metrics log.
 
@@ -39,14 +50,36 @@ class MetricLoggerHook(TrainerHook):
     log intact across crashes.
     """
 
-    def __init__(self, spec: RunSpec, *, step_log_every: int = 1):
+    def __init__(
+        self, spec: RunSpec, *, step_log_every: int = 1,
+        schedule: TrainSchedule | None = None,
+    ):
         self._path = spec.metrics_path
         self._step_every = max(1, int(step_log_every))
+        self._schedule = schedule
         self._fh: Any = None
+
+    def _epoch_frac(self, step: int) -> dict[str, float]:
+        if self._schedule is None:
+            return {}
+        return {"epoch_frac": round(step / max(1, self._schedule.steps_per_epoch), 6)}
 
     def on_train_start(self, state: TrainingState, spec: RunSpec) -> None:
         spec.ensure()
         self._fh = self._path.open("a", encoding="utf-8")
+        if self._schedule is not None:
+            s = self._schedule
+            self._write({
+                "event": "train_start",
+                "step": state.step,
+                "epoch": state.epoch,
+                "wall_time": time.time(),
+                "n_train_samples": s.n_train_samples,
+                "steps_per_epoch": s.steps_per_epoch,
+                "total_steps": s.total_steps,
+                "eval_every_steps": s.eval_every_steps,
+                **self._epoch_frac(state.step),
+            })
 
     def _write(self, payload: dict[str, Any]) -> None:
         self._fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
@@ -85,6 +118,7 @@ class MetricLoggerHook(TrainerHook):
             "event": report.event,
             "step": report.step,
             "epoch": report.epoch,
+            **self._epoch_frac(report.step),
             "wall_time": report.wall_time,
             **report.values,
         })
@@ -98,6 +132,7 @@ class MetricLoggerHook(TrainerHook):
                     "event": "train_end",
                     "step": state.step,
                     "epoch": state.epoch,
+                    **self._epoch_frac(state.step),
                     "wall_time": time.time(),
                     "exc": type(exc).__name__ if exc is not None else None,
                 })
@@ -686,3 +721,39 @@ class InferCorpusHook(TrainerHook):
         # downstream hooks (MetricLoggerHook, CurvesHook,
         # PerEvalJsonHook) pick them up as regular eval metrics.
         val_metrics.update(summary)
+
+
+class TimingBreakdownHook(TrainerHook):
+    """#027: per-category hit / miss breakdown after each corpus pass.
+
+    Reads the `gt_cond` output `InferCorpusHook` just wrote for this eval,
+    writes `{run_dir}/infer_corpus/eval_{step}/gt_cond/breakdown/`, and
+    merges headline scalars (chance-normalized F1, press-F1, recall per
+    event composition / chord size / key count, FP attribution) into
+    `val_metrics` under `corpus/gt_cond_breakdown/`. Must sit in
+    `pre_hooks` AFTER `InferCorpusHook`. Evals without a corpus pass are
+    skipped. A failure is written to `breakdown/error.txt` and does not
+    stop training: the corpus outputs stay on disk for a post-hoc rerun.
+    """
+
+    def __init__(self, *, spec: RunSpec, ds_root: Path, event_view: str = "auto"):
+        self._spec = spec
+        self._ds_root = Path(ds_root)
+        self._event_view = event_view
+
+    def on_eval_end(self, state: TrainingState, val_metrics: dict[str, float]) -> None:
+        from ..analysis.timing_breakdown_run import analyze_corpus_dir, headline_metrics
+
+        corpus_dir = self._spec.run_dir / "infer_corpus" / f"eval_{state.step}" / "gt_cond"
+        if not (corpus_dir / "comparisons.csv").exists():
+            return
+        out_dir = corpus_dir / "breakdown"
+        try:
+            summary = analyze_corpus_dir(
+                corpus_dir, self._ds_root, out_dir, self._event_view, progress=False,
+            )
+        except Exception as exc:  # keep training alive; outputs allow a rerun
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "error.txt").write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
+            return
+        val_metrics.update(headline_metrics(summary, "corpus/gt_cond_breakdown"))

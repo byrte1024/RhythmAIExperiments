@@ -1,0 +1,16 @@
+{
+  "taiko2_v1": {
+    "gt_positive_rate": 0.0227598943507515,
+    "median_onsets_per_window": 17.0,
+    "frac_windows_ge_50": 0.0005171260939333004,
+    "frac_windows_capped_100": 0.0,
+    "n_samples": 5292713
+  },
+  "mania_v1": {
+    "gt_positive_rate": 0.03199576174135044,
+    "median_onsets_per_window": 21.0,
+    "frac_windows_ge_50": 0.030394094556837135,
+    "frac_windows_capped_100": 0.00026021601866443525,
+    "n_samples": 7874227
+  }
+}

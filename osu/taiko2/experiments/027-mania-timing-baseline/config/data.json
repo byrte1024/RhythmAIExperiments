@@ -1,0 +1,29 @@
+{
+    "_comment": "#027 data: #017f plus event_view=timing (one event per unique timestamp; chords and same-ms press/release collapse) and feature_rows=[0, 80] (mel rows of the mel_octopus mania_v1 features, sliced before augmentation).",
+    "__class__": "osu.taiko2.data_samplers.detection:TaikoDetectionSamplerConfig",
+    "batch_size": 64,
+    "a_bins": 500,
+    "b_bins": 500,
+    "c_events": 128,
+    "d_events": 100,
+    "min_cursor_bin": 6000,
+    "allowed_overlap_forward": 0,
+    "allowed_overlap_back": 0,
+    "subsample": 1,
+    "split_ratios": [
+        [
+            "train",
+            0.9
+        ],
+        [
+            "val",
+            0.1
+        ]
+    ],
+    "split_seed": 42,
+    "event_view": "timing",
+    "feature_rows": [
+        0,
+        80
+    ]
+}

@@ -1,0 +1,17 @@
+{
+    "_comment": "#027 trainer: #017f matched by optimizer step. epochs 15 -> 10 so the cosine T_max (10 x 123,035 = 1,230,350 steps) is within 0.8% of #017f (15 x 82,699 = 1,240,485). eval_every_steps 20,674 = #017f eval cadence. stop_after_step 289,436 = #017f last eval.",
+    "__class__": "osu.taiko2.domain.training:TrainerConfig",
+    "epochs": 10,
+    "batch_size": 64,
+    "learning_rate": 0.0003,
+    "weight_decay": 0.01,
+    "grad_clip": 1.0,
+    "evals_per_epoch": 4,
+    "amp": false,
+    "num_workers": 0,
+    "seed": 42,
+    "metric_to_watch": "frame/mini/τ50/fps_50/binary_f1",
+    "metric_lower_is_better": false,
+    "eval_every_steps": 20674,
+    "stop_after_step": 289436
+}

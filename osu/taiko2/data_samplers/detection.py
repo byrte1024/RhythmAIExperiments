@@ -36,7 +36,9 @@ from ..domain.dataset import ChartEntry
 from ..domain.sampling import DataSample, DataSampler, DataSamplerConfig
 from ..persistence.manifest import load_manifest
 from ..persistence.events import _KIND_ORDER  # shared kind_id → OnsetKind map
+from ..parsing.osu import compute_density
 from ..splits import chart_ids_for_split
+from .event_views import EventArrays, apply_event_view, resolve_event_view
 
 
 # ─────────────────────────── config ───────────────────────────────────
@@ -98,8 +100,25 @@ class TaikoDetectionSamplerConfig(DataSamplerConfig):
     # Cannot override `split`, `split_ratios`, `split_seed`, or
     # `split_overrides` itself (those define the split mechanism).
     split_overrides: dict[str, dict[str, object]] = field(default_factory=dict)
+    # How stored onsets become targets (`data_samplers/event_views.py`).
+    # `auto` collapses osu!mania charts to one event per unique timestamp
+    # (#027) and leaves taiko charts untouched. `timing_presses` also drops
+    # release-only timestamps and recomputes the density conditioning from
+    # what remains. The default keeps CLIs that build this config inline
+    # (threshold_sweep, infer_corpus) correct on mania datasets.
+    event_view: str = "auto"
+    # Half-open feature row range `[lo, hi)` sliced before augmentation,
+    # e.g. `(0, 80)` = mel rows of a `mel_octopus` dataset. Slicing here
+    # rather than in the adapter keeps FreqRoll / SpecAug on those rows only.
+    feature_rows: tuple[int, int] | None = None
 
     def __post_init__(self):
+        if self.feature_rows is not None:
+            lo, hi = self.feature_rows
+            if not 0 <= lo < hi:
+                raise ValueError(f"feature_rows must satisfy 0 <= lo < hi, got {self.feature_rows}")
+            object.__setattr__(self, "feature_rows", (int(lo), int(hi)))
+        resolve_event_view(self.event_view, "taiko")  # validates the name
         if self.allowed_overlap_forward is None:
             object.__setattr__(self, "allowed_overlap_forward", self.b_bins)
         if self.allowed_overlap_back is None:
@@ -215,6 +234,9 @@ class TaikoDetectionSampler(
         self._event_bins: list[np.ndarray] = []        # (N,) int32
         self._event_times_ms: list[np.ndarray] = []    # (N,) int32
         self._event_kind_ids: list[np.ndarray] = []    # (N,) uint8
+        # Density conditioning per chart: the manifest's, unless the event
+        # view removed events (timing_presses), then recomputed.
+        self._densities: list[Density] = []
         # Flat sample index: (chart_idx, event_idx)
         self._samples: list[tuple[int, int]] = []
         # Fast lookup from chart_id to the chart_idx used by the arrays
@@ -254,6 +276,7 @@ class TaikoDetectionSampler(
         self._event_bins.clear()
         self._event_times_ms.clear()
         self._event_kind_ids.clear()
+        self._densities.clear()
         self._samples.clear()
         self._id_to_idx.clear()
 
@@ -289,6 +312,20 @@ class TaikoDetectionSampler(
             except Exception:
                 continue
 
+            view = resolve_event_view(cfg.event_view, entry.mode)
+            if view != "raw":
+                ev = apply_event_view(EventArrays(bins, times, kinds), view)
+                bins, times, kinds = ev.bins, ev.times_ms, ev.kind_ids
+            density = Density(
+                mean=entry.density_mean, peak=entry.density_peak,
+                std=entry.density_std, duration_s=entry.duration_s,
+                total_events=entry.total_events,
+            )
+            if view == "timing_presses":
+                density = compute_density(tuple(
+                    Onset(time_ms=int(t), kind=OnsetKind.MANIA_TAP) for t in times
+                ))
+
             chart_idx = len(self._chart_ids)
             self._chart_ids.append(entry.chart_id)
             self._chart_entries.append(entry)
@@ -296,6 +333,7 @@ class TaikoDetectionSampler(
             self._event_bins.append(bins)
             self._event_times_ms.append(times)
             self._event_kind_ids.append(kinds)
+            self._densities.append(density)
             self._id_to_idx[entry.chart_id] = chart_idx
 
             # Per-chart overlap filter: cursors within this chart iterate
@@ -515,13 +553,9 @@ class TaikoDetectionSampler(
                 format=audio_format,
             ),
             onsets=onsets,
-            density=Density(
-                mean=entry.density_mean,
-                peak=entry.density_peak,
-                std=entry.density_std,
-                duration_s=entry.duration_s,
-                total_events=entry.total_events,
-            ),
+            density=self._densities[chart_idx],
+            mode=entry.mode,
+            key_count=entry.key_count,
         )
         return Chart(track=track, audio=None)
 
@@ -590,6 +624,8 @@ class TaikoDetectionSampler(
         times_ms = ctx.event_times_ms
         kind_ids = ctx.event_kind_ids
         features = self._features[ctx.chart_idx]
+        if cfg.feature_rows is not None:
+            features = features[cfg.feature_rows[0]:cfg.feature_rows[1]]
         cursor = ctx.cursor_bin
         ei = ctx.event_idx
 
@@ -609,7 +645,7 @@ class TaikoDetectionSampler(
             pad_at_start=False, slot_count=cfg.d_events,
         )
 
-        entry = self._chart_entries[ctx.chart_idx]
+        density = self._densities[ctx.chart_idx]
         return TaikoDetectionSample(
             sample_id=sample_id,
             chart_id=chart_id,
@@ -620,9 +656,9 @@ class TaikoDetectionSampler(
             past_events_mask=past_mask,
             future_events=future_events,
             future_events_mask=future_mask,
-            density_mean=entry.density_mean,
-            density_peak=entry.density_peak,
-            density_std=entry.density_std,
+            density_mean=density.mean,
+            density_peak=density.peak,
+            density_std=density.std,
         )
 
     @staticmethod
