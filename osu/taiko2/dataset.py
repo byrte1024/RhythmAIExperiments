@@ -45,15 +45,45 @@ def _chart_id(pack: Pack, track: Track) -> str:
     return f"{pack.basename} [{track.difficulty.version}]"
 
 
+def _pack_chart_ids(pack: Pack) -> tuple[str, ...]:
+    """Chart ids for `pack.tracks`, in order, guaranteed unique.
+
+    Ids are `"{basename} [{version}]"`. Only when two charts of one pack share
+    a difficulty name (seen in mania sets, never in taiko2_v1) is the id
+    suffixed with `#{beatmap_id}` (or `#{n}`, the 1-based position among the
+    clashing charts, if beatmap ids are missing or clash too). Without this
+    both charts wrote the same events file. Non-clashing ids are unchanged,
+    so existing datasets keep their ids.
+    """
+    base = [_chart_id(pack, t) for t in pack.tracks]
+    counts: dict[str, int] = {}
+    for b in base:
+        counts[b] = counts.get(b, 0) + 1
+    out: list[str] = []
+    seen_pos: dict[str, int] = {}
+    for b, t in zip(base, pack.tracks):
+        if counts[b] == 1:
+            out.append(b)
+            continue
+        seen_pos[b] = seen_pos.get(b, 0) + 1
+        clash_ids = [x.beatmap_id for x, y in zip(pack.tracks, base) if y == b]
+        if t.beatmap_id and clash_ids.count(t.beatmap_id) == 1:
+            out.append(f"{b} #{t.beatmap_id}")
+        else:
+            out.append(f"{b} #{seen_pos[b]}")
+    return tuple(out)
+
+
 def _build_chart_entry(
     pack: Pack,
     track: Track,
+    chart_id: str,
     audio_frames: int,
     features_path: Path,
     features_root: Path,
 ) -> ChartEntry:
     return ChartEntry(
-        chart_id=_chart_id(pack, track),
+        chart_id=chart_id,
         beatmap_id=track.beatmap_id,
         beatmapset_id=track.beatmapset_id,
         artist=track.artist,
@@ -69,6 +99,8 @@ def _build_chart_entry(
         audio_filename=track.audio.filename,
         features_path=features_path.relative_to(features_root),
         n_frames=audio_frames,
+        mode=track.mode,
+        key_count=track.key_count,
     )
 
 
@@ -81,6 +113,7 @@ def build_dataset(
     name: str,
     *,
     progress: bool = True,
+    total: int | None = None,
 ) -> DatasetManifest:
     """Process a collection of Packs into an on-disk dataset.
 
@@ -94,6 +127,9 @@ def build_dataset(
 
     A failure on a single audio or track logs and skips; builds are
     best-effort.
+
+    `packs` is consumed lazily, so a generator keeps only one parsed Pack
+    in memory at a time; `total` sizes the progress bar for generators.
     """
     out_dir = Path(out_dir)
     features_dir = out_dir / "features"
@@ -104,7 +140,9 @@ def build_dataset(
     if progress:
         try:
             from tqdm import tqdm
-            pack_iter = tqdm(list(packs), desc="Building dataset", unit="pack")
+            if total is None and hasattr(packs, "__len__"):
+                total = len(packs)  # type: ignore[arg-type]
+            pack_iter = tqdm(packs, total=total, desc="Building dataset", unit="pack")
         except ImportError:
             pack_iter = packs
     else:
@@ -146,12 +184,11 @@ def build_dataset(
             audio_frames_cache[key] = int(features.shape[1])
             audio_path_cache[key] = features_path
 
-        for track in pack.tracks:
+        for track, chart_id in zip(pack.tracks, _pack_chart_ids(pack)):
             key = (pack.basename, track.audio.filename)
             if key not in audio_frames_cache:
                 continue
 
-            chart_id = _chart_id(pack, track)
             events_path = events_dir / f"{_safe_filename(chart_id)}.npz"
             try:
                 binned = event_sampler.sample(track.onsets)
@@ -163,6 +200,7 @@ def build_dataset(
             entries.append(_build_chart_entry(
                 pack=pack,
                 track=track,
+                chart_id=chart_id,
                 audio_frames=audio_frames_cache[key],
                 features_path=audio_path_cache[key],
                 features_root=out_dir,

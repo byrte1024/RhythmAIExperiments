@@ -28,6 +28,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
+# Concurrent filter-output memory allowed in the gammatone filterbank.
+FILTER_MEMORY_BUDGET_BYTES = 2 * 1024 ** 3
+FILTER_BUFFERS_PER_WORKER = 2.5
+
 
 def erb_space(
     low_freq: float, high_freq: float, n_filters: int,
@@ -74,19 +78,25 @@ def compute_group_delays(
 def apply_group_delay_compensation(
     onset_fn: np.ndarray, cfs: np.ndarray, hop_ms: float = 1.0,
     order: int = 4, erb_q: float = 9.26449, erb_min_bw: float = 24.7,
-    erb_bw_coeff: float = 1.019,
+    erb_bw_coeff: float = 1.019, inplace: bool = False,
 ) -> np.ndarray:
-    """Shift each channel forward to align broadband transients."""
+    """Shift each channel forward to align broadband transients.
+
+    `inplace=True` shifts rows of `onset_fn` itself (no full-size copy);
+    values are identical either way.
+    """
     delays_ms = compute_group_delays(cfs, order, erb_q, erb_min_bw, erb_bw_coeff)
     max_delay = delays_ms.max()
-    compensated = np.zeros_like(onset_fn)
+    out = onset_fn if inplace else np.zeros_like(onset_fn)
     for ch in range(onset_fn.shape[0]):
         shift = int(round((max_delay - delays_ms[ch]) / hop_ms))
         if shift > 0:
-            compensated[ch, shift:] = onset_fn[ch, :-shift]
-        else:
-            compensated[ch] = onset_fn[ch]
-    return compensated
+            row = onset_fn[ch, :-shift].copy() if inplace else onset_fn[ch, :-shift]
+            out[ch, shift:] = row
+            out[ch, :shift] = 0
+        elif not inplace:
+            out[ch] = onset_fn[ch]
+    return out
 
 
 def apply_gammatone_filterbank(
@@ -123,15 +133,23 @@ def apply_gammatone_filterbank(
     }
 
     audio_f64 = audio.astype(np.float64)
+    # Each worker holds ~2.2 full-length float64 buffers (filter output plus
+    # lfilter / oaconvolve internals; measured on a 30-minute song). Cap the
+    # concurrent count so long songs stay within the budget; songs under
+    # ~10 minutes keep all workers. The worker count does not affect the result.
+    per_worker = max(1, int(n * 8 * FILTER_BUFFERS_PER_WORKER))
+    max_workers = max(1, min(max_workers, FILTER_MEMORY_BUDGET_BYTES // per_worker))
 
     def process_iir(i: int) -> tuple[int, np.ndarray]:
         b, a = iir_coeffs[i]
         filtered = lfilter(b, a, audio_f64)
-        return i, np.abs(filtered[:trim]).reshape(n_frames, hop_samples).max(axis=1).astype(np.float32)
+        np.abs(filtered, out=filtered)
+        return i, filtered[:trim].reshape(n_frames, hop_samples).max(axis=1).astype(np.float32)
 
     def process_fir(i: int) -> tuple[int, np.ndarray]:
         filtered = oaconvolve(audio, fir_irs[i], mode='same')
-        return i, np.abs(filtered[:trim]).reshape(n_frames, hop_samples).max(axis=1).astype(np.float32)
+        np.abs(filtered, out=filtered)
+        return i, filtered[:trim].reshape(n_frames, hop_samples).max(axis=1).astype(np.float32)
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
         for i, env in pool.map(process_iir, iir_idx):
@@ -165,17 +183,27 @@ def compute_gradient(
         iir_stable_hz, hop_ms, max_workers, erb_q, erb_min_bw, erb_bw_coeff,
     )
 
-    # Onset function: log-domain derivative.
+    # Memory: every (n_filters, n_frames) float32 array is ~0.9 GB for a
+    # 30-minute song at 1 ms frames. Steps below reuse buffers and free
+    # them as soon as possible so at most three are alive at once. Values
+    # are identical to the straightforward version (tests/test_octopus.py).
+
+    # Onset function: log-domain derivative (env_ds becomes log_env in place).
     eps = 1e-10
-    log_env = np.log(env_ds + eps)
+    log_env = env_ds
+    np.add(log_env, eps, out=log_env)
+    np.log(log_env, out=log_env)
     k = onset_lookback
     onset_fn = np.zeros_like(log_env)
-    onset_fn[:, k:] = np.maximum(0, log_env[:, k:] - log_env[:, :-k])
+    np.subtract(log_env[:, k:], log_env[:, :-k], out=onset_fn[:, k:])
+    np.maximum(onset_fn[:, k:], 0, out=onset_fn[:, k:])
+    del log_env, env_ds
 
     # Group delay compensation.
     if compensate_group_delay:
-        onset_fn = apply_group_delay_compensation(
+        apply_group_delay_compensation(
             onset_fn, cfs, hop_ms, order, erb_q, erb_min_bw, erb_bw_coeff,
+            inplace=True,
         )
 
     # Dense cell ranges.
@@ -190,32 +218,28 @@ def compute_gradient(
         cell_ranges.append((n_filters - w, n_filters))
     n_cells = len(cell_ranges)
 
-    # Peak detection: vectorized across all channels.
+    # Peak detection, one channel at a time (no full-size bool temporaries).
     sync_half = max(1, int(sync_window_ms / hop_ms))
-    thresh = np.percentile(onset_fn, peak_percentile, axis=1, keepdims=True)
-    above = onset_fn > thresh
-    local_max = np.zeros_like(above)
-    local_max[:, 1:-1] = (
-        (onset_fn[:, 1:-1] > onset_fn[:, :-2]) &
-        (onset_fn[:, 1:-1] >= onset_fn[:, 2:])
-    )
-    peak_map = (above & local_max).astype(np.float32)
-
     win = np.ones(2 * sync_half + 1, dtype=np.float32)
-    peak_windowed = np.zeros_like(peak_map)
+    pw_cumsum = np.zeros((n_filters + 1, n_frames), dtype=np.float32)
+    peak_windowed = pw_cumsum[1:]
     for ch in range(n_filters):
-        peak_windowed[ch] = np.convolve(peak_map[ch], win, mode='same')
-    peak_windowed = np.clip(peak_windowed, 0, 1)
+        row = onset_fn[ch]
+        thresh = np.percentile(row, peak_percentile)
+        local_max = np.zeros(n_frames, dtype=bool)
+        local_max[1:-1] = (row[1:-1] > row[:-2]) & (row[1:-1] >= row[2:])
+        peak_row = ((row > thresh) & local_max).astype(np.float32)
+        peak_windowed[ch] = np.clip(np.convolve(peak_row, win, mode='same'), 0, 1)
 
-    # Cumulative sums for O(1) per-cell computation.
-    pw_cumsum = np.vstack([
-        np.zeros((1, n_frames), dtype=np.float32),
-        np.cumsum(peak_windowed, axis=0),
-    ])
-    onset_cumsum = np.vstack([
-        np.zeros((1, n_frames), dtype=np.float32),
-        np.cumsum(onset_fn, axis=0),
-    ])
+    # Cumulative sums over channels for O(1) per-cell computation. Row-wise
+    # float32 accumulation is exactly what np.cumsum(axis=0) does, without
+    # the full-size temporary an aliased `out=` can trigger.
+    for ch in range(1, n_filters + 1):
+        pw_cumsum[ch] += pw_cumsum[ch - 1]
+    onset_cumsum = np.zeros((n_filters + 1, n_frames), dtype=np.float32)
+    for ch in range(n_filters):
+        np.add(onset_cumsum[ch], onset_fn[ch], out=onset_cumsum[ch + 1])
+    del onset_fn
 
     octopus = np.zeros((n_cells, n_frames), dtype=np.float32)
     for ci, (lo, hi) in enumerate(cell_ranges):

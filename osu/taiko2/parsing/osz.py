@@ -34,11 +34,16 @@ def _unique_audios(tracks: tuple[Track, ...]) -> tuple[AudioRef, ...]:
     return tuple(seen.values())
 
 
-def load_pack(osz_path: Path) -> Pack | None:
-    """Parse every taiko chart in an .osz into a Pack.
+def load_pack(
+    osz_path: Path,
+    modes: tuple[str, ...] = ("taiko",),
+    key_counts: tuple[int, ...] | None = None,
+) -> Pack | None:
+    """Parse every chart of a mode in `modes` in an .osz into a Pack.
 
-    Returns None if the archive contains no taiko charts, is unreadable,
-    or is not a valid zip.
+    `key_counts` (mania only) keeps only charts with those lane counts;
+    `None` keeps all. Returns None if no chart survives, or the archive is
+    unreadable or not a valid zip.
     """
     osz_path = Path(osz_path)
     basename = osz_path.stem
@@ -50,9 +55,13 @@ def load_pack(osz_path: Path) -> Pack | None:
                 if not name.endswith(".osu"):
                     continue
                 text = z.read(name).decode("utf-8", errors="replace")
-                track = parse_osu_text(text)
-                if track is not None:
-                    tracks.append(track)
+                track = parse_osu_text(text, modes=modes)
+                if track is None:
+                    continue
+                if (key_counts is not None and track.key_count is not None
+                        and track.key_count not in key_counts):
+                    continue
+                tracks.append(track)
     except (zipfile.BadZipFile, OSError):
         return None
 
@@ -72,15 +81,23 @@ def load_pack(osz_path: Path) -> Pack | None:
 def extract_audio_bytes(osz_path: Path, audio_filename: str) -> bytes:
     """Raw audio bytes for `audio_filename` inside `osz_path`.
 
-    Raises `FileNotFoundError` if the entry is missing, `zipfile.BadZipFile`
-    on a corrupt archive.
+    An exact name match wins; otherwise a unique case-insensitive match is
+    used, because osu! resolves AudioFilename case-insensitively (charts say
+    `audio.mp3` while the archive holds `Audio.mp3`; 11 of 3,215 mania sets).
+
+    Raises `FileNotFoundError` if no entry matches (or several match only
+    case-insensitively), `zipfile.BadZipFile` on a corrupt archive.
     """
     with zipfile.ZipFile(osz_path) as z:
-        if audio_filename not in z.namelist():
-            raise FileNotFoundError(
-                f"{audio_filename!r} not found inside {osz_path}"
-            )
-        return z.read(audio_filename)
+        names = z.namelist()
+        if audio_filename in names:
+            return z.read(audio_filename)
+        folded = [n for n in names if n.lower() == audio_filename.lower()]
+        if len(folded) == 1:
+            return z.read(folded[0])
+        raise FileNotFoundError(
+            f"{audio_filename!r} not found inside {osz_path}"
+        )
 
 
 def load_audio_waveform(

@@ -30,7 +30,8 @@ import argparse
 import importlib
 import json
 import sys
-from dataclasses import fields
+from collections.abc import Iterator
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
@@ -152,24 +153,31 @@ def _instantiate_sampler(
 
 # ─────────────────────────── pack loading ──────────────────────────────
 
-def _scan_charts_dir(charts_dir: Path) -> list[Pack]:
-    osz_paths = sorted(charts_dir.rglob("*.osz"))
-    print(f"Scanning {len(osz_paths)} .osz files under {charts_dir}")
+@dataclass(slots=True)
+class ScanStats:
+    """Counters filled while packs stream through the build. Mutable by design."""
+    packs: int = 0
+    tracks: int = 0
+    audio_files: int = 0
+    skipped: int = 0
 
-    packs: list[Pack] = []
-    errors = 0
-    for p in tqdm(osz_paths, desc="Parsing packs", unit="pack"):
-        pack = load_pack(p)
+
+def _iter_packs(
+    osz_paths: list[Path],
+    modes: tuple[str, ...],
+    key_counts: tuple[int, ...] | None,
+    stats: ScanStats,
+) -> Iterator[Pack]:
+    """Parse lazily: holding every parsed pack costs ~1.7 GB for 3k mania sets."""
+    for p in osz_paths:
+        pack = load_pack(p, modes=modes, key_counts=key_counts)
         if pack is None:
-            errors += 1
+            stats.skipped += 1
             continue
-        packs.append(pack)
-
-    n_tracks = sum(len(p.tracks) for p in packs)
-    n_audio = sum(len(p.audio_files) for p in packs)
-    print(f"Parsed {len(packs)} packs / {n_tracks} tracks / {n_audio} audio files "
-          f"({errors} archives skipped)")
-    return packs
+        stats.packs += 1
+        stats.tracks += len(pack.tracks)
+        stats.audio_files += len(pack.audio_files)
+        yield pack
 
 
 def _make_waveform_loader(target_sr: int):
@@ -211,6 +219,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="JSON literal or path to a JSON file with config "
                         "overrides for the event sampler config class.")
 
+    p.add_argument("--mode", choices=("taiko", "mania"), default="taiko",
+                   help="Game mode of the charts to keep (default: taiko).")
+    p.add_argument("--key-count", type=int, nargs="+", default=None,
+                   help="mania only: keep charts with these lane counts "
+                        "(e.g. --key-count 4). Default: all.")
+
     p.add_argument("--no-progress", action="store_true",
                    help="Disable tqdm bars.")
     return p.parse_args(argv)
@@ -238,16 +252,20 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Bin rate:      {event_sampler.bin_ms:.4f} ms/bin "
           f"({1000 / event_sampler.bin_ms:.3f} bins/s)")
 
-    packs = _scan_charts_dir(charts_dir)
-    if not packs:
-        print("No valid taiko packs found; nothing to do.", file=sys.stderr)
-        return 1
+    if args.key_count is not None and args.mode != "mania":
+        print("ERROR: --key-count only applies to --mode mania", file=sys.stderr)
+        return 2
+    key_counts = tuple(args.key_count) if args.key_count is not None else None
+    osz_paths = sorted(charts_dir.rglob("*.osz"))
+    print(f"Scanning {len(osz_paths)} .osz files under {charts_dir}")
+    stats = ScanStats()
 
     load_waveform = _make_waveform_loader(audio_sampler.config.sample_rate)
 
     out_dir = (args.out_dir / args.name).resolve()
     manifest = build_dataset(
-        packs=packs,
+        packs=_iter_packs(osz_paths, (args.mode,), key_counts, stats),
+        total=len(osz_paths),
         audio_sampler=audio_sampler,
         event_sampler=event_sampler,
         load_waveform=load_waveform,
@@ -257,6 +275,11 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     print()
+    print(f"Parsed {stats.packs} packs / {stats.tracks} tracks / "
+          f"{stats.audio_files} audio files ({stats.skipped} archives skipped)")
+    if not manifest.charts:
+        print(f"No valid {args.mode} charts found.", file=sys.stderr)
+        return 1
     print(f"Dataset '{manifest.name}' written to {out_dir}")
     print(f"  Charts:   {len(manifest.charts)}")
     print(f"  Manifest: {out_dir / 'manifest.json'}")

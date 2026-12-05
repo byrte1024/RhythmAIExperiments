@@ -206,7 +206,8 @@ class EventSampler(ABC):
     def sample(self, onsets: Iterable[Onset]) -> tuple[OnsetBinned, ...]:
         """Bin a sequence of onsets against this sampler's grid."""
         return tuple(
-            OnsetBinned(time_ms=o.time_ms, kind=o.kind, bin=self.bin_of(o.time_ms))
+            OnsetBinned(time_ms=o.time_ms, kind=o.kind, bin=self.bin_of(o.time_ms),
+                        column=o.column)
             for o in onsets
         )
 
@@ -234,6 +235,8 @@ class ChartEntry:
     audio_filename: str
     features_path: Path
     n_frames: int
+    mode: str = "taiko"
+    key_count: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

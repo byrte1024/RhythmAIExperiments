@@ -5,6 +5,10 @@ Stored as .npz with three parallel arrays: `bins` (int32), `times_ms`
 information to re-bin under a different EventSampler framerate without
 losing kind data, while still allowing a fast `bins`-only load for models
 that don't need kind.
+
+osu!mania files add a fourth array, `columns` (int8, lane index). It is
+written only when every onset has a column, so taiko files are
+byte-identical to before and files without it load with `column=None`.
 """
 from __future__ import annotations
 
@@ -22,6 +26,10 @@ _KIND_ORDER: tuple[OnsetKind, ...] = (
     OnsetKind.DRUMROLL,
     OnsetKind.SPINNER,
     OnsetKind.UNKNOWN,
+    # Appended 2026-11: osu!mania. Never reorder; ids are on disk.
+    OnsetKind.MANIA_TAP,
+    OnsetKind.MANIA_HOLD_START,
+    OnsetKind.MANIA_HOLD_END,
 )
 _KIND_TO_ID: dict[OnsetKind, int] = {k: i for i, k in enumerate(_KIND_ORDER)}
 
@@ -37,7 +45,13 @@ def save_events(onsets: tuple[OnsetBinned, ...], path: Path) -> None:
         bins = np.asarray([o.bin for o in onsets], dtype=np.int32)
         times = np.asarray([o.time_ms for o in onsets], dtype=np.int32)
         kinds = np.asarray([_KIND_TO_ID[o.kind] for o in onsets], dtype=np.uint8)
-    np.savez(path, bins=bins, times_ms=times, kind_ids=kinds)
+    arrays: dict[str, np.ndarray] = {"bins": bins, "times_ms": times, "kind_ids": kinds}
+    has_columns = [o.column is not None for o in onsets]
+    if onsets and all(has_columns):
+        arrays["columns"] = np.asarray([o.column for o in onsets], dtype=np.int8)
+    elif any(has_columns):
+        raise ValueError("save_events: column must be set on all onsets or none")
+    np.savez(path, **arrays)
 
 
 def load_events(path: Path) -> tuple[OnsetBinned, ...]:
@@ -45,13 +59,18 @@ def load_events(path: Path) -> tuple[OnsetBinned, ...]:
         bins = data["bins"]
         times = data["times_ms"]
         kinds = data["kind_ids"]
+        columns = data["columns"] if "columns" in data.files else None
+    cols: list[int | None] = (
+        [int(c) for c in columns] if columns is not None else [None] * len(bins)
+    )
     return tuple(
         OnsetBinned(
             time_ms=int(t),
             kind=_KIND_ORDER[int(k)],
             bin=int(b),
+            column=c,
         )
-        for b, t, k in zip(bins, times, kinds)
+        for b, t, k, c in zip(bins, times, kinds, cols)
     )
 
 

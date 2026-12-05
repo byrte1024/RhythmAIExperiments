@@ -25,6 +25,12 @@ Output layout::
 Usage::
 
     python -m osu.taiko2.cli.analyze_dataset --dataset taiko2_v1
+
+osu!mania datasets (manifest `mode == "mania"`) compute the shared rhythm
+metrics on the timing view (unique timestamps; chords and same-ms
+press/release collapse), replace the don/ka metrics with lane metrics from
+`analysis.mania_stats`, add a `mania` block to summary.json, and add
+graphs 19-24.
 """
 from __future__ import annotations
 
@@ -39,6 +45,12 @@ from typing import Any
 import numpy as np
 from tqdm import tqdm
 
+from ..analysis.mania_stats import (
+    ManiaCorpus,
+    mania_chart_metrics,
+    plot_mania,
+    timing_times,
+)
 from ..domain.beatmap import OnsetBinned, OnsetKind
 from ..domain.dataset import ChartEntry, DatasetManifest
 from ..persistence.events import load_events
@@ -52,6 +64,33 @@ EVENT_KINDS: tuple[OnsetKind, ...] = (
     OnsetKind.DRUMROLL,
     OnsetKind.SPINNER,
 )
+MANIA_EVENT_KINDS: tuple[OnsetKind, ...] = (
+    OnsetKind.MANIA_TAP,
+    OnsetKind.MANIA_HOLD_START,
+    OnsetKind.MANIA_HOLD_END,
+)
+
+
+def _kind_count_key(k: OnsetKind) -> str:
+    return f"count_{k.value.removeprefix('mania_')}"
+
+
+def _event_kinds(mode: str) -> tuple[OnsetKind, ...]:
+    return MANIA_EVENT_KINDS if mode == "mania" else EVENT_KINDS
+
+
+def _dataset_mode(manifest: DatasetManifest) -> str:
+    modes = {c.mode for c in manifest.charts}
+    if len(modes) > 1:
+        raise ValueError(f"mixed-mode dataset not supported: {sorted(modes)}")
+    return modes.pop() if modes else "taiko"
+
+
+def _event_times(events: tuple[OnsetBinned, ...], mode: str) -> np.ndarray:
+    """Taiko: every event time. Mania: unique times (timing view)."""
+    if mode == "mania":
+        return timing_times(events)
+    return np.array([o.time_ms for o in events], dtype=np.int64)
 
 
 # ─────────────────────────── per-chart metrics ────────────────────────
@@ -85,14 +124,11 @@ def _find_streaks(
 
 
 def _chart_metrics(
-    entry: ChartEntry, events: tuple[OnsetBinned, ...],
+    entry: ChartEntry, events: tuple[OnsetBinned, ...], mode: str = "taiko",
 ) -> dict[str, Any]:
     """Compute a flat row of per-chart metrics. No cursor / target logic."""
-    times_ms = np.array([o.time_ms for o in events], dtype=np.int64)
-    kinds = [o.kind for o in events]
-
-    counts = Counter(kinds)
-    type_counts = {k.value: counts.get(k, 0) for k in EVENT_KINDS}
+    times_ms = _event_times(events, mode)
+    n_events = len(times_ms)
 
     # Inter-onset intervals (ms)
     if len(times_ms) >= 2:
@@ -126,16 +162,10 @@ def _chart_metrics(
         mean_streak_len = 0.0
         events_in_streaks = 0
     streak_event_fraction = (
-        events_in_streaks / len(events) if len(events) else 0.0
+        events_in_streaks / n_events if n_events else 0.0
     )
 
-    # Don/Ka balance (sides include "big" variants)
-    don_total = type_counts[OnsetKind.DON.value] + type_counts[OnsetKind.BIG_DON.value]
-    ka_total = type_counts[OnsetKind.KA.value] + type_counts[OnsetKind.BIG_KA.value]
-    don_ka_sum = don_total + ka_total
-    don_ratio = don_total / don_ka_sum if don_ka_sum else 0.5
-
-    return {
+    common = {
         "chart_id": entry.chart_id,
         "beatmap_id": entry.beatmap_id,
         "beatmapset_id": entry.beatmapset_id,
@@ -149,13 +179,8 @@ def _chart_metrics(
         "density_mean": entry.density_mean,
         "density_peak": entry.density_peak,
         "density_std": entry.density_std,
-        "count_don": type_counts[OnsetKind.DON.value],
-        "count_ka": type_counts[OnsetKind.KA.value],
-        "count_big_don": type_counts[OnsetKind.BIG_DON.value],
-        "count_big_ka": type_counts[OnsetKind.BIG_KA.value],
-        "count_drumroll": type_counts[OnsetKind.DRUMROLL.value],
-        "count_spinner": type_counts[OnsetKind.SPINNER.value],
-        "don_ratio": round(don_ratio, 4),
+    }
+    rhythm = {
         "median_gap_ms": median_gap,
         "min_gap_ms": min_gap,
         "max_gap_ms": max_gap,
@@ -166,14 +191,40 @@ def _chart_metrics(
         "mean_streak_len": round(mean_streak_len, 3),
         "streak_event_fraction": round(streak_event_fraction, 4),
     }
+    if mode == "mania":
+        lane = mania_chart_metrics(events, entry.key_count or 0)
+        return {**common, **rhythm, **lane}
+
+    counts = Counter(o.kind for o in events)
+    type_counts = {k.value: counts.get(k, 0) for k in EVENT_KINDS}
+
+    # Don/Ka balance (sides include "big" variants)
+    don_total = type_counts[OnsetKind.DON.value] + type_counts[OnsetKind.BIG_DON.value]
+    ka_total = type_counts[OnsetKind.KA.value] + type_counts[OnsetKind.BIG_KA.value]
+    don_ka_sum = don_total + ka_total
+    don_ratio = don_total / don_ka_sum if don_ka_sum else 0.5
+
+    return {
+        **common,
+        "count_don": type_counts[OnsetKind.DON.value],
+        "count_ka": type_counts[OnsetKind.KA.value],
+        "count_big_don": type_counts[OnsetKind.BIG_DON.value],
+        "count_big_ka": type_counts[OnsetKind.BIG_KA.value],
+        "count_drumroll": type_counts[OnsetKind.DRUMROLL.value],
+        "count_spinner": type_counts[OnsetKind.SPINNER.value],
+        "don_ratio": round(don_ratio, 4),
+        **rhythm,
+    }
 
 
 # ─────────────────────────── aggregates ───────────────────────────────
 
-def _compute_aggregates(rows: list[dict[str, Any]]) -> dict[str, Any]:
+def _compute_aggregates(
+    rows: list[dict[str, Any]], mode: str = "taiko",
+) -> dict[str, Any]:
     def _stats(name: str) -> dict[str, float]:
         vals = np.array([r[name] for r in rows
-                         if r[name] != "" and r[name] is not None],
+                         if r.get(name, "") != "" and r.get(name) is not None],
                         dtype=float)
         if not len(vals):
             return {}
@@ -189,8 +240,9 @@ def _compute_aggregates(rows: list[dict[str, Any]]) -> dict[str, Any]:
         }
 
     event_type_totals = {
-        k.value: sum(r[f"count_{k.value}"] for r in rows)
-        for k in EVENT_KINDS
+        k.value: sum(r[_kind_count_key(k) if mode == "mania" else f"count_{k.value}"]
+                     for r in rows)
+        for k in _event_kinds(mode)
     }
     total_events = sum(event_type_totals.values())
     event_type_proportions = {
@@ -199,6 +251,7 @@ def _compute_aggregates(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
     return {
+        "mode": mode,
         "n_charts": len(rows),
         "total_events": total_events,
         "event_type_totals": event_type_totals,
@@ -229,6 +282,7 @@ def _plot_all(
     all_gap_ratios: np.ndarray,
     avg_density_profile: np.ndarray,
     graphs_dir: Path,
+    mode: str = "taiko",
 ) -> None:
     import matplotlib
     matplotlib.use("Agg")
@@ -273,19 +327,23 @@ def _plot_all(
 
     # 4 — event type pie
     fig, ax = plt.subplots(figsize=(7, 7))
-    type_totals = {k.value: sum(r[f"count_{k.value}"] for r in rows)
-                   for k in EVENT_KINDS}
+    type_totals = {
+        k.value: sum(r[_kind_count_key(k) if mode == "mania" else f"count_{k.value}"]
+                     for r in rows)
+        for k in _event_kinds(mode)
+    }
     labels = [k for k, v in type_totals.items() if v > 0]
     sizes = [type_totals[k] for k in labels]
     ax.pie(sizes, labels=labels, autopct="%1.1f%%", startangle=90)
     ax.set_title("Event Type Proportions (all charts)")
     _save(fig, "04_event_type_pie.png")
 
-    # 5 — Don vs Ka
-    _hist([r["don_ratio"] for r in rows],
-          "Don vs Ka Balance per Chart",
-          "Don / (Don + Ka)", "05_don_ka_ratio.png",
-          color="#c76dba", bins=60, range_=(0.0, 1.0))
+    # 5 — Don vs Ka (taiko only)
+    if mode == "taiko":
+        _hist([r["don_ratio"] for r in rows],
+              "Don vs Ka Balance per Chart",
+              "Don / (Don + Ka)", "05_don_ka_ratio.png",
+              color="#c76dba", bins=60, range_=(0.0, 1.0))
 
     # 6 — peak vs avg density scatter
     fig, ax = plt.subplots(figsize=(10, 6))
@@ -451,9 +509,11 @@ def _write_metrics_csv(rows: list[dict[str, Any]], path: Path) -> None:
     if not rows:
         path.write_text("", encoding="utf-8")
         return
-    fieldnames = list(rows[0].keys())
+    # Union in first-seen order: mania rows carry col_frac_0..K-1, so
+    # mixed key counts give rows with different columns.
+    fieldnames = list(dict.fromkeys(k for r in rows for k in r))
     with path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer = csv.DictWriter(f, fieldnames=fieldnames, restval="")
         writer.writeheader()
         writer.writerows(rows)
 
@@ -499,6 +559,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     manifest = load_manifest(manifest_path)
+    mode = _dataset_mode(manifest)
+    mania_corpus = ManiaCorpus() if mode == "mania" else None
     dataset_name = manifest.name or ds_root.name
     out_dir = (args.out_dir / dataset_name).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -518,10 +580,12 @@ def main(argv: list[str] | None = None) -> int:
     for entry, events in _iter_chart_events(
         manifest, ds_root, args.max_charts, not args.no_progress,
     ):
-        rows.append(_chart_metrics(entry, events))
+        rows.append(_chart_metrics(entry, events, mode))
+        if mania_corpus is not None:
+            mania_corpus.add(events, entry.key_count or 0)
 
-        if len(events) >= 2:
-            times_ms = np.array([o.time_ms for o in events], dtype=np.int64)
+        times_ms = _event_times(events, mode)
+        if len(times_ms) >= 2:
             gaps = np.diff(times_ms)
             gaps_pos = gaps[gaps > 0]
             all_gaps_ms.append(gaps_pos.astype(np.float64))
@@ -550,7 +614,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Wrote per-chart metrics: {metrics_path}")
 
     # Aggregates JSON
-    aggregates = _compute_aggregates(rows)
+    aggregates = _compute_aggregates(rows, mode)
+    if mania_corpus is not None:
+        aggregates["mania"] = mania_corpus.summary()
     (out_dir / "summary.json").write_text(
         json.dumps(aggregates, indent=2), encoding="utf-8",
     )
@@ -562,7 +628,9 @@ def main(argv: list[str] | None = None) -> int:
     gaps_flat = np.concatenate(all_gaps_ms) if all_gaps_ms else np.zeros((0,))
     ratios_flat = np.concatenate(all_gap_ratios) if all_gap_ratios else np.zeros((0,))
 
-    _plot_all(rows, gaps_flat, ratios_flat, avg_profile, graphs_dir)
+    _plot_all(rows, gaps_flat, ratios_flat, avg_profile, graphs_dir, mode)
+    if mania_corpus is not None:
+        plot_mania(mania_corpus, rows, graphs_dir)
     n_pngs = len(list(graphs_dir.glob("*.png")))
     print(f"Wrote {n_pngs} graphs to:   {graphs_dir}")
     return 0
