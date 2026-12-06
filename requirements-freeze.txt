@@ -55,4 +55,4 @@ tqdm==4.67.3
 triton-windows==3.6.0.post25
 typing_extensions==4.15.0
 urllib3==2.6.3
-yt-dlp==2026.3.17
+yt-dlp==2026.12.6
